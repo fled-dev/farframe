@@ -1,6 +1,11 @@
-# farframe
+<h1>
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/banner-still.png">
+    <img src="docs/banner.webp" alt="farframe: renders heavy WebGL pages on a Colab GPU" width="100%">
+  </picture>
+</h1>
 
-**Heavy WebGL renders on a Colab GPU, frame by frame.**
+**Renders heavy WebGL pages on a Colab GPU.** The banner is one of them: [`examples/banner`](examples/banner), rendered with farframe.
 
 [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/fled-dev/farframe/blob/main/notebooks/farframe.ipynb)
 [![test](https://github.com/fled-dev/farframe/actions/workflows/test.yml/badge.svg)](https://github.com/fled-dev/farframe/actions/workflows/test.yml)
