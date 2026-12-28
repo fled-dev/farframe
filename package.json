@@ -1,0 +1,14 @@
+{
+  "name": "farframe",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Render heavy WebGL pages (three.js, path tracing, image sequences, video) on a Google Colab GPU, or locally, with the same command.",
+  "type": "module",
+  "license": "MIT",
+  "repository": "github:fled-dev/farframe",
+  "bin": { "farframe": "bin/farframe.js" },
+  "files": ["bin", "src", "scripts"],
+  "engines": { "node": ">=22" },
+  "scripts": { "test": "node --test test/*.test.js" },
+  "dependencies": { "playwright-core": "^1.66.1" }
+}

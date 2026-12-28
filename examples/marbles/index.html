@@ -1,0 +1,171 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>farframe example: path traced marbles</title>
+<style>body { margin: 0; background: #111 } canvas { display: block; max-width: 100% }</style>
+<canvas></canvas>
+<script type="module">
+// A small path tracer in plain WebGL2, no libraries. Each sample adds one light path per pixel
+// to a float texture; finish() averages, tone maps and draws the result to the canvas.
+const canvas = document.querySelector('canvas');
+const gl = canvas.getContext('webgl2', { antialias: false, alpha: false });
+if (!gl.getExtension('EXT_color_buffer_float')) throw new Error('float render targets are not available');
+
+const VERTEX = `#version 300 es
+void main() { gl_Position = vec4(vec2(gl_VertexID % 2, gl_VertexID / 2) * 4.0 - 1.0, 0, 1); }`;
+
+const TRACE = `#version 300 es
+precision highp float; precision highp int;
+uniform vec2 size; uniform int seed; uniform float turn;
+out vec4 color;
+
+uint state;
+float rnd() { // PCG
+  state = state * 747796405u + 2891336453u;
+  uint w = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+  return float((w >> 22u) ^ w) / 4294967296.0;
+}
+vec3 onSphere() {
+  float z = rnd() * 2.0 - 1.0, a = rnd() * 6.2831853;
+  return vec3(sqrt(max(0.0, 1.0 - z * z)) * vec2(cos(a), sin(a)), z);
+}
+
+struct Hit { float t; vec3 n; vec3 tint; int kind; }; // kind: 0 matte, 1 glass, 2 metal, 3 lacquer
+
+void sphere(vec3 o, vec3 d, vec3 c, float r, vec3 tint, int kind, inout Hit h) {
+  vec3 p = o - c;
+  float b = dot(p, d);
+  vec3 q = p - b * d; // more precise than b*b - c for small spheres far away
+  float s = r * r - dot(q, q);
+  if (s < 0.0) return;
+  s = sqrt(s);
+  float t = -b - s;
+  if (t < 1e-3) t = -b + s;
+  if (t > 1e-3 && t < h.t) h = Hit(t, (p + t * d) / r, tint, kind);
+}
+
+vec3 palette(float t) { return 0.52 + 0.42 * cos(6.2831853 * (t + vec3(0.02, 0.36, 0.62))); }
+
+Hit scene(vec3 o, vec3 d) {
+  Hit h = Hit(1e9, vec3(0), vec3(0), 0);
+  if (d.y < 0.0) { // the floor dissolves into the background with distance
+    float t = -o.y / d.y;
+    vec2 p = o.xz + t * d.xz;
+    if (t > 1e-3 && rnd() > smoothstep(5.0, 17.0, length(p))) h = Hit(t, vec3(0, 1, 0), mix(vec3(0.34, 0.30, 0.31), vec3(0.24, 0.21, 0.23), smoothstep(0.48, 0.5, abs(fract(length(p) * 0.9) - 0.5))), 0);
+  }
+  sphere(o, d, vec3(0, 1.0, 0), 1.0, vec3(0.97, 0.99, 1.0), 1, h);
+  for (int i = 0; i < 26; i++) { // a sunflower spiral around the big glass marble
+    float f = float(i), a = f * 2.39996 + turn, r = 1.45 + 0.42 * sqrt(f), s = 0.20 + 0.13 * fract(sin(f * 12.9898) * 43758.5453);
+    sphere(o, d, vec3(cos(a) * r, s, sin(a) * r), s, palette(f / 26.0), i % 4, h);
+  }
+  return h;
+}
+
+vec3 sky(vec3 d) {
+  vec3 c = mix(vec3(0.20, 0.13, 0.15), vec3(0.05, 0.08, 0.17), smoothstep(-0.1, 0.6, d.y));
+  c += vec3(16.0, 11.5, 7.5) * smoothstep(0.93, 0.95, dot(d, normalize(vec3(-0.7, 0.62, 0.35)))); // warm key light
+  c += vec3(1.6, 2.4, 3.8) * smoothstep(0.86, 0.90, dot(d, normalize(vec3(0.85, 0.35, -0.4)))); // cool rim light
+  return c;
+}
+
+void main() {
+  state = uint(gl_FragCoord.x) * 1973u + uint(gl_FragCoord.y) * 9277u + uint(seed) * 26699u + 1u;
+  rnd(); state ^= uint(seed) * 2654435769u; rnd();
+  vec2 uv = (gl_FragCoord.xy - 0.5 + vec2(rnd(), rnd()) - 0.5 * size) / size.y;
+
+  // thin lens camera, focused on the front of the big marble
+  vec3 eye = vec3(0.0, 2.3, 7.4), look = normalize(vec3(0, 0.62, 0) - eye);
+  vec3 right = normalize(cross(look, vec3(0, 1, 0))), up = cross(right, look);
+  vec3 focus = eye + 6.6 * (look + uv.x * right * 0.72 + uv.y * up * 0.72);
+  float a = rnd() * 6.2831853, r = 0.055 * sqrt(rnd());
+  vec3 o = eye + r * (cos(a) * right + sin(a) * up), d = normalize(focus - o);
+
+  vec3 light = vec3(0), weight = vec3(1);
+  for (int bounce = 0; bounce < 12; bounce++) {
+    Hit h = scene(o, d);
+    if (h.t > 1e8) { light += weight * sky(d); break; }
+    o += h.t * d;
+    bool inside = dot(d, h.n) > 0.0;
+    vec3 n = inside ? -h.n : h.n;
+    float c = min(1.0, -dot(d, n)), fresnel = 0.04 + 0.96 * pow(1.0 - c, 5.0);
+    if (h.kind == 1) {
+      vec3 bent = refract(d, n, inside ? 1.5 : 1.0 / 1.5);
+      if (inside) weight *= pow(h.tint, vec3(h.t * 1.6)); // colour deepens with the way through the glass
+      d = (bent == vec3(0) || rnd() < fresnel) ? reflect(d, n) : bent;
+    } else if (h.kind == 2) {
+      d = normalize(reflect(d, n) + 0.12 * onSphere());
+      weight *= mix(h.tint, vec3(1), 0.35);
+    } else if (h.kind == 3 && rnd() < fresnel) {
+      d = reflect(d, n);
+    } else {
+      d = normalize(n * 1.0001 + onSphere());
+      weight *= h.tint;
+    }
+    if (bounce > 3) { float keep = min(0.95, max(weight.r, max(weight.g, weight.b))); if (rnd() > keep) break; weight /= keep; }
+  }
+  color = vec4(min(light, 24.0), 1); // clamp rare very bright paths
+}`;
+
+const SHOW = `#version 300 es
+precision highp float;
+uniform sampler2D sum; uniform float count;
+out vec4 color;
+void main() {
+  vec3 c = texelFetch(sum, ivec2(gl_FragCoord.xy), 0).rgb / count * 0.62;
+  c = clamp((c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14), 0.0, 1.0); // ACES-like curve
+  color = vec4(pow(c, vec3(1.0 / 2.2)), 1);
+}`;
+
+function program(fragment) {
+  const p = gl.createProgram();
+  for (const [type, source] of [[gl.VERTEX_SHADER, VERTEX], [gl.FRAGMENT_SHADER, fragment]]) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, source); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    gl.attachShader(p, s);
+  }
+  gl.linkProgram(p);
+  return { p, at: (name) => gl.getUniformLocation(p, name) };
+}
+
+const trace = program(TRACE), show = program(SHOW), target = gl.createFramebuffer();
+let count = 0, turn = 0;
+
+window.farframe = {
+  canvas,
+  setup({ width, height }) {
+    canvas.width = width; canvas.height = height;
+    gl.viewport(0, 0, width, height);
+    gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, width, height);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, gl.getParameter(gl.TEXTURE_BINDING_2D), 0);
+    if (!gl.getExtension('EXT_float_blend')) throw new Error('float blending is not available');
+    gl.blendFunc(gl.ONE, gl.ONE);
+  },
+  frame({ progress }) {
+    turn = progress * 2 * Math.PI;
+    count = 0;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target);
+    gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+  },
+  sample(frame, i) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target);
+    gl.enable(gl.BLEND);
+    gl.useProgram(trace.p);
+    gl.uniform2f(trace.at('size'), canvas.width, canvas.height);
+    gl.uniform1i(trace.at('seed'), i);
+    gl.uniform1f(trace.at('turn'), turn);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    count++;
+  },
+  finish() {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.disable(gl.BLEND);
+    gl.useProgram(show.p);
+    gl.uniform1f(show.at('count'), count);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  },
+};
+</script>
